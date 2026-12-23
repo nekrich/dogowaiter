@@ -9,8 +9,10 @@ go = "1"
 golangci-lint = "2"
 
 [env]
-# Go version. Used in docker:build task.
-GO_VERSION = { value = "{{ tools.go.version }}", tools = true }
+# Go version of the local toolchain. Used in the docker:build task and the publish workflow.
+# `tools = true` resolves it after the tools load. Without Go, `tools.go` does not exist:
+# the `if` keeps `mise env` working, and GO_VERSION is empty.
+GO_VERSION = { value = "{% if tools.go %}{{ tools.go.version }}{% endif %}", tools = true }
 # Image version. Used in docker:build task.
 IMAGE_VERSION = "0.0.3"
 
@@ -28,7 +30,6 @@ jobs = 4
 # Shell expansion will become the default behavior in the 2026.7.0 release.
 env_shell_expand = true
 
-# Prepare project dependencies.
-[prepare.go]
+[deps.go]
 # This ensures go dependencies are always up-to-date before running tasks or commands.
 auto = true

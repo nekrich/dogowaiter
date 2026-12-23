@@ -6,6 +6,8 @@ ALPINE_VERSION="${ALPINE_VERSION:-"latest"}"
 ALPINE_DIGEST="${ALPINE_DIGEST:-"$(docker pull "alpine:${ALPINE_VERSION}" | grep -E 'Digest: sha256:' | cut -d' ' -f2)"}"
 CREATED_AT="${CREATED_AT:-"$(date -u +'%Y-%m-%dT%H:%M:%SZ')"}"
 IMAGE_VERSION="${IMAGE_VERSION:-0.0.1}"
+# mise.toml [env] sets GO_VERSION. It is empty when Go is not installed.
+GO_VERSION="${GO_VERSION:-$(mise current go)}"
 
 docker build \
   --debug \
