@@ -3,7 +3,7 @@
 /.cursor
 /.mise
 /build
-/mise-tasks/docker
+/.config/mise/tasks/docker
 /.editorconfig
 /.gitattributes
 /.gitignore

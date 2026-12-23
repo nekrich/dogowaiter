@@ -11,7 +11,7 @@ WORKDIR /build
 ENV CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH}
 COPY . .
 RUN go mod download
-RUN mise-tasks/go/build
+RUN .config/mise/tasks/go/build
 
 # Run stage
 FROM alpine:${ALPINE_VERSION}@${ALPINE_DIGEST} AS container
