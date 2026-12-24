@@ -5,6 +5,7 @@ import (
 	"dogowaiter/internal/dogowaiteroptions"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
@@ -96,10 +97,11 @@ func (monitor *DogowaiterDockerMonitor) subscribeEvents(ctx context.Context, eve
 							UpdateHealthCheckResult: mustUpdateHealthCheckResult(event.Action),
 							ContainerID:             event.Actor.ID,
 						}
+						// Do not drop events: each one can change the state of a different container.
 						select {
 						case triggerCh <- dockerEvent:
-						default:
-							// already pending trigger, skip
+						case <-ctx.Done():
+							return
 						}
 					}
 				}
@@ -110,22 +112,33 @@ func (monitor *DogowaiterDockerMonitor) subscribeEvents(ctx context.Context, eve
 	}()
 }
 
+// normalizeAction maps Docker's health events ("health_status: healthy", "health_status: unhealthy", ...)
+// to events.ActionHealthStatus. Docker sends the status as a suffix of the action.
+func normalizeAction(eventAction events.Action) events.Action {
+	if strings.HasPrefix(string(eventAction), string(events.ActionHealthStatus)) {
+		return events.ActionHealthStatus
+	}
+	return eventAction
+}
+
 // mustReloadConfig returns true if the event action requires a config reload.
 func mustReloadConfig(eventAction events.Action) bool {
-	return slices.Contains(reloadConfigActions(), events.Action(eventAction))
+	return slices.Contains(reloadConfigActions(), normalizeAction(eventAction))
 }
 
 // reloadConfigActions returns the list of actions that require a config reload.
+// A removed container sends "destroy". "delete" stays for compatibility.
 func reloadConfigActions() []events.Action {
 	return []events.Action{
 		events.ActionCreate,
 		events.ActionDelete,
+		events.ActionDestroy,
 	}
 }
 
 // mustUpdateHealthCheckResult returns true if the event action requires an update to the health check result.
 func mustUpdateHealthCheckResult(eventAction events.Action) bool {
-	return slices.Contains(updateHealthCheckResultActions(), events.Action(eventAction))
+	return slices.Contains(updateHealthCheckResultActions(), normalizeAction(eventAction))
 }
 
 // updateHealthcheckResultActions returns the list of actions that require an update to the health check result.
@@ -154,5 +167,5 @@ func newEventFilters() filters.Args {
 
 // isRelevantAction returns true if action is relevant to dogowaiter.
 func isRelevantAction(action string) bool {
-	return slices.Contains(relevantActions(), events.Action(action))
+	return slices.Contains(relevantActions(), normalizeAction(events.Action(action)))
 }

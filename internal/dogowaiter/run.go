@@ -40,44 +40,38 @@ func Run(opts *RunOptions) {
 
 	ctx := context.Background()
 
-	logger.Info("resolving dependencies", "dependencies", opts.Dependencies)
-	containerResolver := dogowaiterdocker.DogowaiterDockerContainerResolver{}
-
-	dependentContainersInStack, err := containerResolver.FindDependentDockerContainersInStack(ctx, cli, logger)
-	if err != nil {
-		logger.Error("failed to resolve dependent docker containers", "error", err)
-		os.Exit(1)
-	}
-	logger.Info("dependent docker containers resolved", "dependentContainersInStack", dependentContainersInStack)
-	logger.Info("dependent dependencies count", "dependentContainersInStackCount", len(dependentContainersInStack))
-
-	allDependencies := slices.Clone(opts.Dependencies)
-	for _, dependentContainerInStack := range dependentContainersInStack {
-		if !slices.ContainsFunc(allDependencies, func(lhs dogowaiteroptions.DogowaiterConfigurationDependency) bool {
-			return lhs.Equal(dependentContainerInStack)
-		}) {
-			allDependencies = append(allDependencies, dependentContainerInStack)
-		}
-	}
-	logger.Info("all dependencies", "allDependenciesCount", len(allDependencies), "allDependencies", allDependencies)
-
-	dockerContainers, err := containerResolver.FindRequiredDockerContainers(ctx, cli, allDependencies, logger)
-	if err != nil {
-		logger.Error("failed to resolve dependencies", "error", err)
-		os.Exit(1)
-	}
-	logger.Info("docker containers resolved before initial check", "containers", dockerContainers)
-
 	checker := dogowaiterdocker.DogowaiterDockerContainerChecker{
 		DockerClient: cli,
 		Logger:       logger,
 	}
-	containers := runInitialCheck(ctx, checker, allDependencies, dockerContainers, logger)
-	logger.Info("docker containers resolved after initial check", "containers", dockerContainers)
-	state := buildState(containers)
+
+	// baseDependencies come from the config file or DOGOWAITER_DEPENDENCIES. resolveState adds the
+	// dogowaiter.depends_on labels of the containers in this stack each time it runs.
+	baseDependencies := opts.Dependencies
+	logger.Info("resolving dependencies", "dependencies", baseDependencies)
+	state, allDependencies, err := resolveState(ctx, cli, checker, baseDependencies, logger)
+	if err != nil {
+		logger.Error("failed to resolve dependencies", "error", err)
+		os.Exit(1)
+	}
 
 	healthFile := dogowaiterhealthfile.DogowaiterHealthFile{
 		FilePath: opts.HealthFile,
+	}
+
+	// refresh resolves all dependencies again and replaces the state. On failure it keeps the current state.
+	refresh := func(reason string) {
+		logger.Info("resolving dependencies again", "reason", reason)
+		newState, _, err := resolveState(ctx, cli, checker, baseDependencies, logger)
+		if err != nil {
+			logger.Error("failed to resolve dependencies again", "error", err)
+			return
+		}
+		state = newState
+		if err := healthFile.Write(&state); err != nil {
+			logger.Error("failed to write health file", "error", err)
+		}
+		logRoundFromResult(&state, logger)
 	}
 
 	if err := healthFile.Write(&state); err != nil {
@@ -120,11 +114,18 @@ func Run(opts *RunOptions) {
 			logger.Info("shutting down")
 			os.Exit(0)
 		case <-configFileTriggerCh:
-			reloadConfig(ctx, cli, &healthFile, opts)
+			newConfiguration, _, err := dogowaiteroptions.BuildDogowaiterConfiguration()
+			if err != nil {
+				logger.Error("failed to reload config", "error", err)
+				continue
+			}
+			baseDependencies = newConfiguration.Dependencies
+			refresh("config file changed")
 		case dockerEvent := <-dockerTriggerCh:
-			if dockerEvent.ReloadConfig {
-				reloadConfig(ctx, cli, &healthFile, opts)
-			} else if dockerEvent.UpdateHealthCheckResult && dockerEvent.ContainerID != "" {
+			switch nextStepForEvent(&state, dockerEvent) {
+			case eventStepResolve:
+				refresh("container created, removed, or started while a dependency has no container")
+			case eventStepUpdate:
 				updated := updateContainerState(ctx, checker, &state, dockerEvent.ContainerID)
 				if updated {
 					if err := healthFile.Write(&state); err != nil {
@@ -132,41 +133,81 @@ func Run(opts *RunOptions) {
 					}
 					logRoundFromResult(&state, logger)
 				}
+			case eventStepIgnore:
 			}
 		}
 	}
 }
 
-// reloadConfig reloads config from configPath, re-resolves, re-runs initial check, and replaces state and cfg. On load or resolve failure logs and keeps current state/cfg.
-func reloadConfig(ctx context.Context, cli *client.Client, healthFile *dogowaiterhealthfile.DogowaiterHealthFile, opts *RunOptions) {
-	newConfiguration, logger, err := dogowaiteroptions.BuildDogowaiterConfiguration()
+// eventStep is what Run does for one Docker event.
+type eventStep int
+
+const (
+	eventStepIgnore  eventStep = iota // The event is not about a dependency.
+	eventStepUpdate                   // Check the tracked container again.
+	eventStepResolve                  // Resolve all dependencies again.
+)
+
+// nextStepForEvent decides what to do for a Docker event.
+//   - create/destroy: resolve again (a dependency or a labeled container in the stack can appear or go away).
+//   - start/die/health_status of a tracked container: check that container again.
+//   - start of an untracked container while a dependency has no container: resolve again.
+//     Without this, a dependency that was not running at startup is never found
+//     (for example, a container that was created before dogowaiter started and is started later).
+func nextStepForEvent(state *dogowaiterhealthfile.HealthCheckResult, event dogowaiterdocker.DogowaiterDockerEvent) eventStep {
+	if event.ReloadConfig {
+		return eventStepResolve
+	}
+	if !event.UpdateHealthCheckResult || event.ContainerID == "" {
+		return eventStepIgnore
+	}
+	containers := state.GetContainers()
+	if slices.ContainsFunc(containers, func(container dogowaiterhealthfile.HealthContainer) bool {
+		return container.ContainerID == event.ContainerID
+	}) {
+		return eventStepUpdate
+	}
+	if slices.ContainsFunc(containers, func(container dogowaiterhealthfile.HealthContainer) bool {
+		return container.ContainerID == ""
+	}) {
+		return eventStepResolve
+	}
+	return eventStepIgnore
+}
+
+// resolveState finds the dependencies (base dependencies plus the dogowaiter.depends_on labels in this stack),
+// matches them to running containers, checks each container, and returns the new state and the dependency list.
+func resolveState(ctx context.Context, cli *client.Client, checker dogowaiterdocker.DogowaiterDockerContainerCheckerInterface, baseDependencies []dogowaiteroptions.DogowaiterConfigurationDependency, logger *slog.Logger) (dogowaiterhealthfile.HealthCheckResult, []dogowaiteroptions.DogowaiterConfigurationDependency, error) {
+	containerResolver := dogowaiterdocker.DogowaiterDockerContainerResolver{}
+
+	dependenciesInStack, err := containerResolver.FindDependentDockerContainersInStack(ctx, cli, logger)
 	if err != nil {
-		logger.Error("failed to reload config", "error", err)
-		return
+		return dogowaiterhealthfile.HealthCheckResult{}, nil, err
 	}
-	dockerContainers, err := (dogowaiterdocker.DogowaiterDockerContainerResolver{}).FindRequiredDockerContainers(ctx, cli, newConfiguration.Dependencies, logger)
+	allDependencies := mergeDependencies(baseDependencies, dependenciesInStack)
+	logger.Info("all dependencies", "allDependenciesCount", len(allDependencies), "allDependencies", allDependencies)
+
+	dockerContainers, err := containerResolver.FindRequiredDockerContainers(ctx, cli, allDependencies, logger)
 	if err != nil {
-		logger.Error("failed to reload config", "error", err)
-		return
+		return dogowaiterhealthfile.HealthCheckResult{}, nil, err
 	}
-	checker := dogowaiterdocker.DogowaiterDockerContainerChecker{
-		DockerClient: cli,
-		Logger:       logger,
+	logger.Info("docker containers resolved", "containers", dockerContainers)
+
+	containers := runInitialCheck(ctx, checker, allDependencies, dockerContainers, logger)
+	return buildState(containers), allDependencies, nil
+}
+
+// mergeDependencies returns base plus each dependency of extra that base does not contain yet.
+func mergeDependencies(base, extra []dogowaiteroptions.DogowaiterConfigurationDependency) []dogowaiteroptions.DogowaiterConfigurationDependency {
+	merged := slices.Clone(base)
+	for _, dependency := range extra {
+		if !slices.ContainsFunc(merged, func(lhs dogowaiteroptions.DogowaiterConfigurationDependency) bool {
+			return lhs.Equal(dependency)
+		}) {
+			merged = append(merged, dependency)
+		}
 	}
-	containers := runInitialCheck(ctx, checker, newConfiguration.Dependencies, dockerContainers, logger)
-	newState := buildState(containers)
-	newRunOptions := RunOptions{
-		Dependencies:   newConfiguration.Dependencies,
-		ConfigFilePath: newConfiguration.ConfigFilePath,
-		HealthFile:     newConfiguration.HealthFile,
-		DockerHost:     newConfiguration.DockerHost,
-		Logger:         logger,
-	}
-	if err := healthFile.Write(&newState); err != nil {
-		logger.Error("failed to write health file", "error", err)
-	}
-	*opts = newRunOptions
-	logRoundFromResult(&newState, logger)
+	return merged
 }
 
 // buildState builds HealthCheckResult from the full container list. Healthy is true when all entries have IsReady.

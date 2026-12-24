@@ -3,6 +3,7 @@ package dogowaiterdocker
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -103,14 +104,77 @@ func sliceContains(s []string, v string) bool {
 
 func TestReloadConfigActions(t *testing.T) {
 	actions := reloadConfigActions()
-	if len(actions) != 2 {
-		t.Fatalf("reloadConfigActions() len = %d, want 2", len(actions))
+	if len(actions) != 3 {
+		t.Fatalf("reloadConfigActions() len = %d, want 3", len(actions))
 	}
-	if !sliceContains([]string{string(actions[0]), string(actions[1])}, "create") {
-		t.Error("reloadConfigActions missing create")
+	names := make([]string, 0, len(actions))
+	for _, action := range actions {
+		names = append(names, string(action))
 	}
-	if !sliceContains([]string{string(actions[0]), string(actions[1])}, "delete") {
-		t.Error("reloadConfigActions missing delete")
+	for _, want := range []string{"create", "delete", "destroy"} {
+		if !sliceContains(names, want) {
+			t.Errorf("reloadConfigActions missing %s", want)
+		}
+	}
+}
+
+// Docker sends health events with the status as a suffix, and a removed container sends "destroy".
+func TestEventActionsFromDocker(t *testing.T) {
+	tests := []struct {
+		action     events.Action
+		relevant   bool
+		reload     bool
+		updateOnly bool
+	}{
+		{events.ActionHealthStatusHealthy, true, false, true},
+		{events.ActionHealthStatusUnhealthy, true, false, true},
+		{events.ActionHealthStatusRunning, true, false, true},
+		{events.ActionDestroy, true, true, false},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.action), func(t *testing.T) {
+			if got := isRelevantAction(string(tt.action)); got != tt.relevant {
+				t.Errorf("isRelevantAction(%q) = %v, want %v", tt.action, got, tt.relevant)
+			}
+			if got := mustReloadConfig(tt.action); got != tt.reload {
+				t.Errorf("mustReloadConfig(%q) = %v, want %v", tt.action, got, tt.reload)
+			}
+			if got := mustUpdateHealthCheckResult(tt.action); got != tt.updateOnly {
+				t.Errorf("mustUpdateHealthCheckResult(%q) = %v, want %v", tt.action, got, tt.updateOnly)
+			}
+		})
+	}
+}
+
+// The monitor must not drop events when the consumer is slower than the event stream.
+func TestMonitorDependencies_does_not_drop_events(t *testing.T) {
+	ids := []string{"cid-1", "cid-2", "cid-3", "cid-4", "cid-5"}
+	var messages []events.Message
+	for _, id := range ids {
+		messages = append(messages, containerEvent(events.ActionStart, id))
+	}
+	messages = append(messages, containerEvent(events.ActionHealthStatusHealthy, "cid-healthy"))
+	fake := &fakeDockerEventsSource{events: messages}
+	monitor := &DogowaiterDockerMonitor{
+		Configuration: DogowaiterDockerMonitorConfiguration{Logger: slog.Default()},
+		EventSource:   fake,
+	}
+	triggerCh := monitor.MonitorDependencies()
+	defer monitor.Close()
+
+	// Let the monitor read all events before the first receive.
+	time.Sleep(100 * time.Millisecond)
+
+	want := append(slices.Clone(ids), "cid-healthy")
+	for _, id := range want {
+		select {
+		case ev := <-triggerCh:
+			if ev.ContainerID != id {
+				t.Errorf("ContainerID = %q, want %q", ev.ContainerID, id)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("event for %s was dropped", id)
+		}
 	}
 }
 
@@ -123,9 +187,9 @@ func TestUpdateHealthCheckResultActions(t *testing.T) {
 
 func TestRelevantActions(t *testing.T) {
 	actions := relevantActions()
-	// reload (2) + health (3) = 5, no duplicates
-	if len(actions) != 5 {
-		t.Errorf("relevantActions() len = %d, want 5", len(actions))
+	// reload (3) + health (3) = 6, no duplicates
+	if len(actions) != 6 {
+		t.Errorf("relevantActions() len = %d, want 6", len(actions))
 	}
 }
 
