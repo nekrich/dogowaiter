@@ -1,6 +1,7 @@
 package dogowaiterdockercurrent
 
 import (
+	"os"
 	"testing"
 )
 
@@ -22,4 +23,14 @@ func TestDogowaiterDockerCurrentContainerIDProvider_ContainerID(t *testing.T) {
 			t.Errorf("ContainerID() = %q, want \"\"", got)
 		}
 	})
+}
+
+func TestDogowaiterDockerHostnameContainerIDProvider_ContainerID(t *testing.T) {
+	want, err := os.Hostname()
+	if err != nil {
+		t.Skip("no hostname:", err)
+	}
+	if got := (DogowaiterDockerHostnameContainerIDProvider{}).ContainerID(); got != want {
+		t.Errorf("ContainerID() = %q, want %q", got, want)
+	}
 }

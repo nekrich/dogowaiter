@@ -18,8 +18,9 @@ func (h *HealthCheckResult) IsHealthy() bool {
 	return h.healthy
 }
 
+// GetContainers returns a copy of the containers. A change to the copy does not change the result.
 func (h *HealthCheckResult) GetContainers() []HealthContainer {
-	return h.containers
+	return slices.Clone(h.containers)
 }
 
 // Equal reports whether r and other represent the same health state.

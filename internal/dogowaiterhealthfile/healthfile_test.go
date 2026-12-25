@@ -130,3 +130,39 @@ func TestDogowaiterHealthFile_Remove_missingFile(t *testing.T) {
 		t.Errorf("Remove() on missing file: err = %v", err)
 	}
 }
+
+// The caller keeps one state variable and replaces its value in place (run.go does this).
+// Write must keep its own copy of the last written state, or it compares the new state with itself
+// and never writes it.
+func TestDogowaiterHealthFile_Write_writesWhenCallerReplacesStateInPlace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "health.json")
+	healthFile := DogowaiterHealthFile{FilePath: path}
+
+	state := BuildHealthCheckResult(false, []HealthContainer{
+		{ContainerID: "id1", Container: "svc1", Reason: "unhealthy", IsReady: false},
+	})
+	if err := healthFile.Write(&state); err != nil {
+		t.Fatal(err)
+	}
+
+	state = BuildHealthCheckResult(true, []HealthContainer{
+		{ContainerID: "id1", Container: "svc1", IsReady: true},
+	})
+	if err := healthFile.Write(&state); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		Healthy bool `json:"healthy"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.Healthy {
+		t.Error("payload.healthy want true after the caller replaced the state with a healthy one")
+	}
+}

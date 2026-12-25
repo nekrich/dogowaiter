@@ -186,3 +186,61 @@ func TestGetCurrentContainer_returnsNilWhenNoInspecter(t *testing.T) {
 		t.Error("getCurrentContainer() with nil ContainerInspecter should return nil")
 	}
 }
+
+// fakeContainerInspectorByID returns the response for known IDs and an error for other IDs.
+type fakeContainerInspectorByID struct {
+	responses map[string]container.InspectResponse
+}
+
+func (f *fakeContainerInspectorByID) ContainerInspect(_ context.Context, containerID string) (container.InspectResponse, error) {
+	if response, ok := f.responses[containerID]; ok {
+		return response, nil
+	}
+	return container.InspectResponse{}, errors.New("No such container: " + containerID)
+}
+
+// HOSTNAME can come from an env file ("home"). Then the hostname (the container ID) finds the container.
+func TestGetStackName_usesFallbackWhenContainerIDIsWrong(t *testing.T) {
+	info := &DogowaiterDockerInfo{
+		ContainerInspecter: &fakeContainerInspectorByID{responses: map[string]container.InspectResponse{
+			"606d6f348faa": {Config: &container.Config{Labels: map[string]string{dockerComposeProjectLabel: "media-local-starr"}}},
+		}},
+		ContainerIDProvider:         &fakeContainerIDProvider{id: "home"},
+		FallbackContainerIDProvider: &fakeContainerIDProvider{id: "606d6f348faa"},
+		Logger:                      slog.Default(),
+	}
+
+	got := info.GetStackName(context.Background())
+	if got != "media-local-starr" {
+		t.Errorf("GetStackName() = %q, want %q", got, "media-local-starr")
+	}
+}
+
+func TestGetStackName_usesFallbackWhenContainerIDIsEmpty(t *testing.T) {
+	info := &DogowaiterDockerInfo{
+		ContainerInspecter: &fakeContainerInspectorByID{responses: map[string]container.InspectResponse{
+			"606d6f348faa": {Config: &container.Config{Labels: map[string]string{dockerComposeProjectLabel: "media-local-starr"}}},
+		}},
+		ContainerIDProvider:         &fakeContainerIDProvider{id: ""},
+		FallbackContainerIDProvider: &fakeContainerIDProvider{id: "606d6f348faa"},
+		Logger:                      slog.Default(),
+	}
+
+	got := info.GetStackName(context.Background())
+	if got != "media-local-starr" {
+		t.Errorf("GetStackName() = %q, want %q", got, "media-local-starr")
+	}
+}
+
+func TestGetStackName_returnsEmptyWhenNoCandidateIsFound(t *testing.T) {
+	info := &DogowaiterDockerInfo{
+		ContainerInspecter:          &fakeContainerInspectorByID{},
+		ContainerIDProvider:         &fakeContainerIDProvider{id: "home"},
+		FallbackContainerIDProvider: &fakeContainerIDProvider{id: "other"},
+		Logger:                      slog.Default(),
+	}
+
+	if got := info.GetStackName(context.Background()); got != "" {
+		t.Errorf("GetStackName() = %q, want \"\"", got)
+	}
+}

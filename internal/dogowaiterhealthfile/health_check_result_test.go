@@ -67,3 +67,16 @@ func TestHealthCheckResult_Equal(t *testing.T) {
 		t.Error("nil.Equal(a) want false")
 	}
 }
+
+func TestHealthCheckResult_GetContainers_returnsCopy(t *testing.T) {
+	result := BuildHealthCheckResult(false, []HealthContainer{
+		{ContainerID: "id1", Container: "svc1", IsReady: false},
+	})
+
+	containers := result.GetContainers()
+	containers[0].IsReady = true
+
+	if result.GetContainers()[0].IsReady {
+		t.Error("changing the slice from GetContainers must not change the result")
+	}
+}

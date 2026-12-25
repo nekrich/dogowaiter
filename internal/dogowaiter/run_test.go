@@ -1,6 +1,7 @@
 package dogowaiter
 
 import (
+	"context"
 	"testing"
 
 	"dogowaiter/internal/dogowaiterdocker"
@@ -76,5 +77,56 @@ func TestMergeDependencies_noBase(t *testing.T) {
 	got := mergeDependencies(nil, []dogowaiteroptions.DogowaiterConfigurationDependency{{Name: "web"}})
 	if len(got) != 1 || got[0].Name != "web" {
 		t.Errorf("mergeDependencies(nil, [web]) = %v", got)
+	}
+}
+
+// fakeChecker returns a fixed CheckResult for each container ID.
+type fakeChecker struct {
+	results map[string]dogowaiterdocker.CheckResult
+}
+
+func (f fakeChecker) CheckContainer(_ context.Context, containerID string) (dogowaiterdocker.CheckResult, error) {
+	return f.results[containerID], nil
+}
+
+func TestUpdateContainerState_becomesHealthy(t *testing.T) {
+	state := stateWith(
+		dogowaiterhealthfile.HealthContainer{ContainerID: "a", Container: "a", IsReady: true},
+		dogowaiterhealthfile.HealthContainer{ContainerID: "b", Container: "b", Reason: dogowaiterdocker.ReasonUnhealthy},
+	)
+	checker := fakeChecker{results: map[string]dogowaiterdocker.CheckResult{"b": {ContainerName: "b", Pass: true}}}
+
+	if !updateContainerState(context.Background(), checker, state, "b") {
+		t.Error("updateContainerState() = false, want true")
+	}
+	if !state.IsHealthy() {
+		t.Error("state.IsHealthy() = false, want true")
+	}
+}
+
+// The overall result stays unhealthy, but one container changed. This is a change too.
+func TestUpdateContainerState_reportsContainerChangeWhenOverallResultStaysTheSame(t *testing.T) {
+	state := stateWith(
+		dogowaiterhealthfile.HealthContainer{ContainerID: "a", Container: "a", Reason: dogowaiterdocker.ReasonUnhealthy},
+		dogowaiterhealthfile.HealthContainer{ContainerID: "b", Container: "b", Reason: dogowaiterdocker.ReasonUnhealthy},
+	)
+	checker := fakeChecker{results: map[string]dogowaiterdocker.CheckResult{"b": {ContainerName: "b", Pass: true}}}
+
+	if !updateContainerState(context.Background(), checker, state, "b") {
+		t.Error("updateContainerState() = false, want true")
+	}
+	if state.IsHealthy() {
+		t.Error("state.IsHealthy() = true, want false")
+	}
+}
+
+func TestUpdateContainerState_noChange(t *testing.T) {
+	state := stateWith(
+		dogowaiterhealthfile.HealthContainer{ContainerID: "a", Container: "a", IsReady: true},
+	)
+	checker := fakeChecker{results: map[string]dogowaiterdocker.CheckResult{"a": {ContainerName: "a", Pass: true}}}
+
+	if updateContainerState(context.Background(), checker, state, "a") {
+		t.Error("updateContainerState() = true, want false")
 	}
 }

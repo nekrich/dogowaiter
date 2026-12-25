@@ -41,9 +41,10 @@ type DogowaiterDockerContainerResolver struct{}
 func (resolver DogowaiterDockerContainerResolver) FindDependentDockerContainersInStack(ctx context.Context, cli *client.Client, logger *slog.Logger) ([]dogowaiteroptions.DogowaiterConfigurationDependency, error) {
 
 	info := dogowaiterdockercurrent.DogowaiterDockerInfo{
-		ContainerInspecter:  cli,
-		ContainerIDProvider: dogowaiterdockercurrent.DogowaiterDockerCurrentContainerIDProvider{},
-		Logger:              logger,
+		ContainerInspecter:          cli,
+		ContainerIDProvider:         dogowaiterdockercurrent.DogowaiterDockerCurrentContainerIDProvider{},
+		FallbackContainerIDProvider: dogowaiterdockercurrent.DogowaiterDockerHostnameContainerIDProvider{},
+		Logger:                      logger,
 	}
 
 	stackName := info.GetStackName(ctx)

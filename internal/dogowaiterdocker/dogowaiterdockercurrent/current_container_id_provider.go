@@ -9,3 +9,15 @@ type DogowaiterDockerCurrentContainerIDProvider struct{}
 func (p DogowaiterDockerCurrentContainerIDProvider) ContainerID() string {
 	return os.Getenv("HOSTNAME")
 }
+
+// DogowaiterDockerHostnameContainerIDProvider provides the container ID from the kernel hostname.
+// Docker sets it to the short container ID, unless the service sets "hostname".
+type DogowaiterDockerHostnameContainerIDProvider struct{}
+
+func (p DogowaiterDockerHostnameContainerIDProvider) ContainerID() string {
+	hostname, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	return hostname
+}

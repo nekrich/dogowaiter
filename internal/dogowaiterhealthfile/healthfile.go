@@ -16,7 +16,10 @@ func (h *DogowaiterHealthFile) Write(healthCheckResult *HealthCheckResult) error
 	if h.healthCheckResult.Equal(healthCheckResult) {
 		return nil
 	}
-	h.healthCheckResult = healthCheckResult
+	// Keep a copy. The caller can replace the value at healthCheckResult in place. With a pointer to it,
+	// the next Write compares the new state with itself and does not write the file.
+	lastWritten := BuildHealthCheckResult(healthCheckResult.IsHealthy(), healthCheckResult.GetContainers())
+	h.healthCheckResult = &lastWritten
 	return writeHealthFile(h.FilePath, h.healthCheckResult)
 }
 
